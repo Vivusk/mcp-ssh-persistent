@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import ssh2 from 'ssh2';
+import { generateParseableKey } from './generate-parseable-ssh-key.js';
 import { SSHConnection } from '../src/ssh/connection.js';
 import { SSHExec } from '../src/ssh/exec.js';
 
-const { Server, utils } = ssh2;
+const { Server } = ssh2;
 const PASSWORD = 'pw-for-test:1';
 const trustAll = () => ({ ok: true, fingerprint: 'SHA256:test', isNew: false, source: 'store' });
 
@@ -13,7 +14,7 @@ const trustAll = () => ({ ok: true, fingerprint: 'SHA256:test', isNew: false, so
  * back as "<command>|<stdin>". Resolves with { port, close }.
  */
 function startSshServer(method) {
-  const hostKey = utils.generateKeyPairSync('ed25519').private;
+  const hostKey = generateParseableKey();
   const server = new Server({ hostKeys: [hostKey] }, (client) => {
     client.on('authentication', (ctx) => {
       if (method === 'password' && ctx.method === 'password') {

@@ -4,10 +4,11 @@ import { mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import ssh2 from 'ssh2';
+import { generateParseableKey } from './generate-parseable-ssh-key.js';
 import { expandProxyCommand } from '../src/ssh/proxy-command-socket.js';
 import { SSHConnection } from '../src/ssh/connection.js';
 
-const { Server, utils } = ssh2;
+const { Server } = ssh2;
 const dir = mkdtempSync(join(tmpdir(), 'mcp-ssh-proxy-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -28,7 +29,7 @@ s.on('close', () => process.exit(0));
 
 /** In-process SSH server accepting any publickey auth; resolves with { port, close }. */
 function startSshServer() {
-  const hostKey = utils.generateKeyPairSync('ed25519').private;
+  const hostKey = generateParseableKey();
   const server = new Server({ hostKeys: [hostKey] }, (client) => {
     client.on('authentication', (ctx) => (ctx.method === 'publickey' ? ctx.accept() : ctx.reject(['publickey'])));
     client.on('error', () => {});
@@ -40,7 +41,7 @@ function startSshServer() {
 
 function makeServer(extra) {
   const keyPath = join(dir, 'id');
-  writeFileSync(keyPath, utils.generateKeyPairSync('ed25519').private);
+  writeFileSync(keyPath, generateParseableKey());
   return {
     alias: 'P', host: '127.0.0.1', username: 'u', privateKeyPath: keyPath, useProxy: true,
     readyTimeout: 5000, keepaliveInterval: 0, keepaliveCountMax: 3, ...extra,
