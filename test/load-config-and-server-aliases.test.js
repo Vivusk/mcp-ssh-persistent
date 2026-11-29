@@ -119,3 +119,23 @@ test('localPathRoots / localPathDeny expand leading ~ only', () => {
   assert.deepEqual(cfg.localPathRoots, [join(homedir(), 'work'), 'rel', '~user/x']);
   assert.deepEqual(cfg.localPathDeny, [join(homedir(), 'work', 'secret')]);
 });
+
+test('useProxy: direct by default, inherited from defaults, per-server override, proxyCommand required', () => {
+  const proxy = 'nc -X 5 -x 127.0.0.1:40000 %h %p';
+  useConfig({ servers: { A: { host: 'h', username: 'u', proxyCommand: proxy } } });
+  assert.equal(resolveServer('A').useProxy, false, 'direct unless useProxy is set');
+  useConfig({
+    defaults: { useProxy: true, proxyCommand: proxy },
+    servers: {
+      A: { host: 'h', username: 'u' },
+      B: { host: 'h', username: 'u', useProxy: false },
+      C: { host: 'h', username: 'u', proxyCommand: '  ' },
+      D: { host: 'h', username: 'u', useProxy: 'yes' },
+    },
+  });
+  assert.equal(resolveServer('A').useProxy, true);
+  assert.equal(resolveServer('A').proxyCommand, proxy);
+  assert.equal(resolveServer('B').useProxy, false);
+  assert.throws(() => resolveServer('C'), /useProxy is true but proxyCommand is missing or empty/);
+  assert.throws(() => resolveServer('D'), /useProxy must be true or false/);
+});

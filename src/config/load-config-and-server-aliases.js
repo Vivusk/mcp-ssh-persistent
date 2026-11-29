@@ -15,6 +15,7 @@ export { getConfigPath };
 const BUILTIN_DEFAULTS = {
   port: 22,
   useAgent: false,
+  useProxy: false,
   keepaliveInterval: 15000,
   keepaliveCountMax: 3,
   readyTimeout: 10000,
@@ -125,6 +126,15 @@ export function resolveServer(alias) {
   const server = { ...BUILTIN_DEFAULTS, ...defaults, ...servers[key], alias: key };
   if (!server.host || !server.username) {
     throw new Error(`server alias "${key}" must define host and username`);
+  }
+  for (const flag of ['useProxy']) {
+    if (server[flag] !== undefined && typeof server[flag] !== 'boolean') {
+      throw new Error(`server alias "${key}": ${flag} must be true or false`);
+    }
+  }
+  // Direct by default; proxyCommand is only read when useProxy is true.
+  if (server.useProxy && (typeof server.proxyCommand !== 'string' || !server.proxyCommand.trim())) {
+    throw new Error(`server alias "${key}": useProxy is true but proxyCommand is missing or empty`);
   }
   return server;
 }

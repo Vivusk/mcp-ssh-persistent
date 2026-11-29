@@ -89,13 +89,30 @@ MCP server for Claude Code that keeps SSH connections open to named servers and 
 
 | Key | Meaning |
 |-----|---------|
-| `defaults` | Values merged into every server: `port` (22), `privateKeyPath`, `useAgent` (false), `keepaliveInterval` (15000), `keepaliveCountMax` (3), `readyTimeout` (10000) |
+| `defaults` | Values merged into every server: `port` (22), `privateKeyPath`, `useAgent` (false), `useProxy` (false), `keepaliveInterval` (15000), `keepaliveCountMax` (3), `readyTimeout` (10000) |
 | `privateKeyPath` | Accepts `~/`. A relative path resolves against the config dir; an absolute path is used as is. |
 | `servers.<alias>` | `host` and `username` are required. Any key from `defaults`, plus an optional `fingerprint`, which wins over `known-hosts.json`. Aliases are case-insensitive. |
 | `useAgent` | Use ssh-agent. Reads `SSH_AUTH_SOCK`; on Windows the default is the OpenSSH agent pipe. |
+| `useProxy` | `false` (default) connects directly. `true` connects through `proxyCommand`. Set it in `defaults` to proxy every server, and `false` on a server that must stay direct (e.g. a LAN host). |
+| `proxyCommand` | Required when `useProxy` is `true`, ignored otherwise. A local command whose stdin/stdout carry the SSH connection, like OpenSSH `ProxyCommand`. It runs through the platform shell. Tokens: `%h` host, `%p` port, `%r` user, `%%` a literal `%`. See [Connect through a proxy](#connect-through-a-proxy). |
 | `localPathRoots` | Extra allowed local roots for upload/download. `os.tmpdir()` is always allowed. Accepts `~/`; relative paths resolve against the config dir. |
 | `localPathDeny` | Extra denied local paths. A deny rule always wins over a root. Accepts `~/`; relative paths resolve against the config dir. |
 | `limits` | Output caps and channel budget (see below) |
+
+### Connect through a proxy
+
+With `useProxy: true` and a `proxyCommand`, only this MCP server's SSH traffic goes through the proxy. The VPS needs no changes, and other machines can still SSH to it directly. Example with Cloudflare WARP in proxy mode, which opens a local SOCKS5 port without routing the rest of the system:
+
+```sh
+warp-cli mode proxy        # SOCKS5 on 127.0.0.1:40000 (change with: warp-cli proxy port <n>)
+warp-cli connect
+```
+
+```json
+"web": { "host": "203.0.113.10", "username": "deploy", "useProxy": true, "proxyCommand": "nc -X 5 -x 127.0.0.1:40000 %h %p" }
+```
+
+`nc` ships with macOS. On Linux, use the OpenBSD variant (`netcat-openbsd`). The server then sees the proxy's IP, so loosen any IP allowlist on port 22. If the proxy fails, the connect error ends with `(proxyCommand stderr: ...)`.
 
 ## Tools
 

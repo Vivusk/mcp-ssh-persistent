@@ -1,44 +1,19 @@
 /**
  * SSH connection wrapper (one ssh2 Client per server alias)
- * Hardened: host-key pinning via hostVerifier (D4), keepalive (D5),
- * key or ssh-agent auth only (no passwords).
+ * Hardened: host-key pinning via hostVerifier (D4), keepalive (D5); auth options
+ * in connection-auth-options.js. Direct TCP by default; `useProxy: true` tunnels
+ * through `proxyCommand` (proxy-command-socket.js).
  */
 import { Client } from 'ssh2';
-import { readFileSync } from 'fs';
 import { verify as verifyHostKey, getKnownHostsPath } from '../config/known-hosts-fingerprint-store.js';
 import { log } from '../utils/logger.js';
-
-const WIN_AGENT_PIPE = '\\\\.\\pipe\\openssh-ssh-agent';
-
-/**
- * Build ssh2 auth options for a server (agent or private key).
- * @param {object} server - Resolved server settings
- * @returns {object} partial ssh2 connect options
- */
-function buildAuthOptions(server) {
-  if (server.useAgent) {
-    const agent = process.env.SSH_AUTH_SOCK || (process.platform === 'win32' ? WIN_AGENT_PIPE : '');
-    if (!agent) throw new Error(`ssh-agent not available for ${server.alias} (SSH_AUTH_SOCK unset)`);
-    return { agent };
-  }
-  if (!server.privateKeyPath) {
-    throw new Error(`server alias "${server.alias}" has no privateKeyPath and useAgent is false`);
-  }
-  let privateKey;
-  try {
-    privateKey = readFileSync(server.privateKeyPath);
-  } catch (err) {
-    throw new Error(`cannot read privateKeyPath for ${server.alias}: ${err.code || err.message}`);
-  }
-  const opts = { privateKey };
-  if (process.env.MCP_SSH_KEY_PASSPHRASE) opts.passphrase = process.env.MCP_SSH_KEY_PASSPHRASE;
-  return opts;
-}
+import { expandProxyCommand, openProxyCommand } from './proxy-command-socket.js';
+import { buildAuthOptions } from './connection-auth-options.js';
 
 export class SSHConnection {
   /**
    * @param {object} server - Resolved server settings (alias, host, port, username, ...)
-   * @param {object} [deps] - { verifyHostKey } override for tests
+   * @param {object} [deps] - { verifyHostKey, openProxyCommand } overrides for tests
    */
   constructor(server, deps = {}) {
     this.server = server;
@@ -47,6 +22,8 @@ export class SSHConnection {
     this.fingerprintInfo = null; // { fingerprint, isNew, source } after host-key check
     this._closeHandlers = [];
     this._verify = deps.verifyHostKey || verifyHostKey;
+    this._openProxy = deps.openProxyCommand || openProxyCommand;
+    this._proxy = null;
   }
 
   /** Register a callback fired once the underlying connection closes. */
@@ -90,7 +67,30 @@ export class SSHConnection {
       return false;
     };
 
+    // Expand before spawning so a bad template fails without starting a process.
+    const proxyLine = server.useProxy
+      ? expandProxyCommand(server.proxyCommand, { host: server.host, port, username: server.username })
+      : null;
+
+    return this._open(options, proxyLine, () => hostError);
+  }
+
+  /** Start the ssh2 handshake; `getHostError` reads the verifier's failure. */
+  _open(options, proxyLine, getHostError) {
+    const server = this.server;
     return new Promise((resolve, reject) => {
+      this._killProxy(); // a reconnect must not leak the previous proxy process
+      let proxy = null;
+      if (proxyLine) {
+        proxy = this._openProxy(proxyLine);
+        this._proxy = proxy;
+        options.sock = proxy.socket;
+      }
+      // Proxy stderr (e.g. "nc: connection refused") explains most handshake failures.
+      const withProxyInfo = (err) => {
+        const tail = proxy?.stderrTail();
+        return tail ? new Error(`${err.message} (proxyCommand stderr: ${tail})`) : err;
+      };
       const client = new Client();
       this.client = client;
       this._closeFired = false;
@@ -107,21 +107,25 @@ export class SSHConnection {
           return;
         }
         settled = true;
-        reject(hostError || this._describeError(err));
+        const failure = getHostError() || withProxyInfo(this._describeError(err));
+        if (this._proxy === proxy) this._killProxy();
+        reject(failure);
       });
       client.on('close', () => {
         const wasClient = this.client === client;
         this.connected = false;
         if (!settled) {
           settled = true;
-          reject(hostError || new Error(`connection to ${server.alias} closed during handshake`));
+          reject(getHostError() || withProxyInfo(new Error(`connection to ${server.alias} closed during handshake`)));
         }
+        if (this._proxy === proxy) this._killProxy();
         if (wasClient) this._fireClose();
       });
       try {
         client.connect(options);
       } catch (err) {
         settled = true;
+        this._killProxy();
         reject(this._describeError(err));
       }
     });
@@ -139,12 +143,20 @@ export class SSHConnection {
   /** Close the connection (idempotent). */
   disconnect() {
     const client = this.client;
+    this._killProxy();
     if (!client) return;
     this.connected = false;
     this.client = null; // cleared first so the late 'close' event is ignored
     try { client.end(); } catch { /* ignore */ }
     try { client.destroy(); } catch { /* ignore */ }
     this._fireClose();
+  }
+
+  /** Stop the proxy process of the current connection, if any (idempotent). */
+  _killProxy() {
+    const proxy = this._proxy;
+    this._proxy = null;
+    if (proxy) proxy.kill();
   }
 
   /** Run close callbacks once per connection lifetime. */
