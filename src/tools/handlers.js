@@ -8,6 +8,8 @@ import { formatStreamResult } from './format-stream-result.js';
 import { listServerAliases } from '../config/load-config-and-server-aliases.js';
 import { log } from '../utils/logger.js';
 import { getSudoPassword } from '../security/sudo-password-store.js';
+import { registerSecret } from '../security/secret-redaction.js';
+import { setRemoteUserPassword } from './set-remote-user-password.js';
 import { assertLocalPathAllowed } from '../security/local-path-policy.js';
 import { join, posix } from 'path';
 
@@ -125,6 +127,23 @@ export function createHandlers(pool, { getSudoPassword: getPw = getSudoPassword 
         return `${password}\n`;
       }, { waitMs: waitMsArg(args, WRITE_WAIT_MS) });
       return formatStreamResult(result);
+    },
+
+    async ssh_set_password(args) {
+      const server = requireString(args, 'server');
+      const user = requireString(args, 'user');
+      const session = await pool.getSession(server);
+      const r = await setRemoteUserPassword(session, user, { getSudoPassword: getPw });
+      return toolText(r.text, !r.ok);
+    },
+
+    async ssh_password_connect(args) {
+      const server = requireString(args, 'server');
+      const password = requireString(args, 'password');
+      registerSecret(password); // before anything can echo it (errors, logs)
+      const { session, reused } = await pool.connectWithPassword(server, password);
+      const how = reused ? 'already connected; password not used' : 'logged in with the one-time password (not stored)';
+      return textResponse(`[${session.alias}] ${session.server.username}@${session.server.host}: ${how}. Next: ssh_set_password { user: "${session.server.username}" } so reconnects use the stored password`);
     },
 
     async ssh_stream_stop(args) {

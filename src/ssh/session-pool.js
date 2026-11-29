@@ -18,13 +18,13 @@ import { log } from '../utils/logger.js';
  * @param {object} [deps] - Injection points (tests)
  * @param {Function} [deps.resolveServer] - alias -> server settings (throws on unknown)
  * @param {Function} [deps.getLimits] - () -> limits
- * @param {Function} [deps.createConnection] - server -> connection-like object
+ * @param {Function} [deps.createConnection] - (server, { password }) -> connection-like object
  * @param {Function} [deps.openShell] - (client, opts) -> Promise<ShellStream>
  */
 export function createSessionPool(deps = {}) {
   const resolveServer = deps.resolveServer || configModule.resolveServer;
   const getLimits = deps.getLimits || configModule.getLimits;
-  const createConnection = deps.createConnection || ((server) => new SSHConnection(server));
+  const createConnection = deps.createConnection || ((server, opts) => new SSHConnection(server, opts));
   const openShell = deps.openShell || ((client, opts) => ShellStream.open(client, opts));
 
   const sessions = new Map(); // canonical alias -> Session
@@ -64,8 +64,8 @@ export function createSessionPool(deps = {}) {
     session.sftp.close();
   }
 
-  async function connectSession(server) {
-    const connection = createConnection(server);
+  async function connectSession(server, opts = {}) {
+    const connection = createConnection(server, opts);
     await connection.connect();
     const session = buildSession(server, connection);
     connection.onClose(() => {
@@ -95,6 +95,28 @@ export function createSessionPool(deps = {}) {
     const pending = connectSession(server).finally(() => connecting.delete(key));
     connecting.set(key, pending);
     return pending;
+  }
+
+  /**
+   * Connect a passwordAuth alias with a one-time password (fresh-VPS bootstrap).
+   * Reuses a live session; later reconnects use the stored password.
+   * @param {string} alias
+   * @param {string} password
+   * @returns {Promise<{session: object, reused: boolean}>}
+   */
+  async function connectWithPassword(alias, password) {
+    const server = resolveServer(alias);
+    if (!server.passwordAuth) throw new Error(`alias ${server.alias} does not have passwordAuth: true in config`);
+    const existing = sessions.get(server.alias);
+    if (existing && existing.connection.isConnected()) return { session: existing, reused: true };
+    if (connecting.has(server.alias)) throw new Error(`a connect to ${server.alias} is already in progress; retry`);
+    if (existing) {
+      dropSession(existing);
+      try { existing.connection.disconnect(); } catch { /* ignore */ }
+    }
+    const pending = connectSession(server, { password }).finally(() => connecting.delete(server.alias));
+    connecting.set(server.alias, pending);
+    return { session: await pending, reused: false };
   }
 
   /**
@@ -140,5 +162,5 @@ export function createSessionPool(deps = {}) {
   }
 
   const { forgetAlias, idsFor, ...streamApi } = streams;
-  return { getSession, ...streamApi, disconnect, status, withSession };
+  return { getSession, connectWithPassword, ...streamApi, disconnect, status, withSession };
 }

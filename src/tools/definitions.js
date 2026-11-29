@@ -84,6 +84,22 @@ export function getToolDefinitions(aliases = safeAliases()) {
       }, ['stream_id']),
     },
     {
+      name: 'ssh_set_password',
+      description: 'Set the password of a user on the server (root aliases only) to the password stored in the OS credential store for that user (the same entry sudo uses), via chpasswd with the secret on stdin; never pass a password yourself. The user must already exist. On a passwordAuth alias, setting its own login user makes later reconnects log in with that stored password. Use for fresh-VPS bootstrap (rotate root, set a new sudo user\'s password).',
+      inputSchema: schema({
+        server,
+        user: { type: 'string', description: 'Remote username whose password is set, e.g. root or deploy' },
+      }, ['server', 'user']),
+    },
+    {
+      name: 'ssh_password_connect',
+      description: 'Fresh-VPS bootstrap only: log in to an alias that has passwordAuth: true in config with the initial password the user typed in the prompt (e.g. the provider\'s root password). Use ONLY a password the user gave for this purpose; never for other aliases. The password is used once and not stored; reconnects use the login user\'s stored password. Next step: ssh_set_password for that user.',
+      inputSchema: schema({
+        server,
+        password: { type: 'string', description: 'Initial login password the user provided' },
+      }, ['server', 'password']),
+    },
+    {
       name: 'ssh_stream_stop',
       description: 'Stop one stream: sends Ctrl+C, then closes only the shell channel of that stream.',
       inputSchema: schema({ stream_id: { type: 'string', description: 'Stream ID to stop' } }, ['stream_id']),

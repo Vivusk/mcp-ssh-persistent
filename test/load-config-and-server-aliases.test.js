@@ -139,3 +139,11 @@ test('useProxy: direct by default, inherited from defaults, per-server override,
   assert.throws(() => resolveServer('C'), /useProxy is true but proxyCommand is missing or empty/);
   assert.throws(() => resolveServer('D'), /useProxy must be true or false/);
 });
+
+test('passwordAuth: boolean accepted, other types rejected', () => {
+  useConfig({
+    servers: { A: { host: 'h', username: 'root', passwordAuth: true }, B: { host: 'h', username: 'u', passwordAuth: 'yes' } },
+  });
+  assert.equal(resolveServer('A').passwordAuth, true);
+  assert.throws(() => resolveServer('B'), /passwordAuth must be true or false/);
+});

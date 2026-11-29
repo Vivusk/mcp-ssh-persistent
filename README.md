@@ -9,6 +9,7 @@ MCP server for Claude Code that keeps SSH connections open to named servers and 
 - **No secrets in the LLM context.**
   - Config rejects any `password` key.
   - Sudo uses a password stored in the OS credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service). The model never sees or types it.
+  - A fresh VPS that only allows password login can be bootstrapped too. The provider's one-time root password is the only password the model ever handles, and it is rotated right away. See [Bootstrap a fresh VPS](#bootstrap-a-fresh-vps).
   - Logs and responses go through secret redaction.
 - **Exact command completion.** Stream shells use a unique prompt marker, so a write returns as soon as the command finishes. The server also detects input prompts.
 - **Local path policy.** Uploads and downloads only touch allowed directories. Key dirs and agent config are always denied.
@@ -93,6 +94,7 @@ MCP server for Claude Code that keeps SSH connections open to named servers and 
 | `privateKeyPath` | Accepts `~/`. A relative path resolves against the config dir; an absolute path is used as is. |
 | `servers.<alias>` | `host` and `username` are required. Any key from `defaults`, plus an optional `fingerprint`, which wins over `known-hosts.json`. Aliases are case-insensitive. |
 | `useAgent` | Use ssh-agent. Reads `SSH_AUTH_SOCK`; on Windows the default is the OpenSSH agent pipe. |
+| `passwordAuth` | Optional, default `false`. `true` logs in with a password instead of a key: first the one-time password given to `ssh_password_connect`, then on reconnects the login user's stored password (`sudo:<username>`). Both `password` and `keyboard-interactive` (PAM) are tried. Meant only for a fresh VPS until key login works. See [Bootstrap a fresh VPS](#bootstrap-a-fresh-vps). |
 | `useProxy` | `false` (default) connects directly. `true` connects through `proxyCommand`. Set it in `defaults` to proxy every server, and `false` on a server that must stay direct (e.g. a LAN host). |
 | `proxyCommand` | Required when `useProxy` is `true`, ignored otherwise. A local command whose stdin/stdout carry the SSH connection, like OpenSSH `ProxyCommand`. It runs through the platform shell. Tokens: `%h` host, `%p` port, `%r` user, `%%` a literal `%`. See [Connect through a proxy](#connect-through-a-proxy). |
 | `localPathRoots` | Extra allowed local roots for upload/download. `os.tmpdir()` is always allowed. Accepts `~/`; relative paths resolve against the config dir. |
@@ -124,6 +126,8 @@ All tools return plain text. **bold** marks required params.
 | `ssh_stream_start` | **`server`**, **`stream_id`**, `command`, `wait_ms` (2000) | Opens a stateful shell (history disabled) bound to `stream_id`. `stream_id` must be unique across servers |
 | `ssh_stream_write` | **`stream_id`**, **`data`**, `wait_ms` (5000; 0 = no wait) | Writes `data` verbatim (end it with a newline to press Enter), then waits for the prompt, an input prompt or the timeout |
 | `ssh_stream_read` | **`stream_id`**, `clear` (true), `wait_ms` (0) | Reads buffered output since the last read or write |
+| `ssh_password_connect` | **`server`**, **`password`** | Fresh-VPS bootstrap. Logs in to a `passwordAuth` alias once with the initial password the user typed. The password is not stored |
+| `ssh_set_password` | **`server`**, **`user`** | Root aliases only. Sets the remote user's password to the stored `sudo:<user>` password via `chpasswd` (the secret goes on stdin) |
 | `ssh_sudo_auth` | **`stream_id`**, `wait_ms` (5000) | Answers a pending `[sudo] password for <user>:` (or sudo-rs `[sudo: authenticate] Password:`) prompt with the password from the OS credential store |
 | `ssh_stream_stop` | **`stream_id`** | Sends Ctrl+C, then closes that stream's shell channel |
 | `ssh_upload` | **`server`**, **`local_path`**, **`remote_path`** | SFTP upload. A `remote_path` ending in `/` is treated as a directory |
@@ -175,6 +179,38 @@ Never put a password in any tool argument or command line. There are two support
 **Residual risk:** a program running in the stream as the session user can print an exact fake `[sudo] password for <user>:` or `[sudo: authenticate] Password:` line. The sudo-rs prompt names no user, so `ssh_sudo_auth` cannot tell whose password it asks for. After `su <other-user>` or `ssh <other-host>` inside the stream, a sudo-rs prompt there would still receive the alias user's password; do not call `ssh_sudo_auth` in such nested shells. Only call `ssh_sudo_auth` right after a command you typed yourself that starts with `sudo`.
 
 Stream shells start with history disabled, so commands typed through the MCP server are not saved to `~/.bash_history`.
+
+## Bootstrap a fresh VPS
+
+A new VPS often comes with only a root password from the provider. That password is the only one the model ever sees, and it is replaced at once by a password from the credential store.
+
+1. Add the server as root with `passwordAuth`, plus the alias you will use afterwards:
+
+   ```json
+   "NEW": { "host": "203.0.113.20", "username": "root", "passwordAuth": true },
+   "NEWD": { "host": "203.0.113.20", "username": "deploy", "privateKeyPath": "~/.ssh/keys/new_ed25519" }
+   ```
+
+2. Store the new passwords (hidden prompts):
+
+   ```sh
+   npx -p mcp-ssh-persistent mcp-ssh-persistent-set-sudo-password root   # the new root password
+   npx -p mcp-ssh-persistent mcp-ssh-persistent-set-sudo-password deploy   # deploy's password (sudo uses it too)
+   ```
+
+3. Point `NEWD` at an existing key or generate one (`ssh-keygen -t ed25519 -f ~/.ssh/keys/new_ed25519`). The private key never leaves your machine.
+
+4. Ask Claude: "bootstrap NEW, provider password: `<password>`". It then:
+   - logs in: `ssh_password_connect { server: "NEW", password: "<password>" }`;
+   - rotates root at once: `ssh_set_password { server: "NEW", user: "root" }`. Reconnects to `NEW` now use the stored root password;
+   - creates the user (`useradd -m -s /bin/bash -G sudo deploy`) and sets its password: `ssh_set_password { server: "NEW", user: "deploy" }`;
+   - installs the **public** key of `NEWD`'s `privateKeyPath` (its `.pub`, or derived with `ssh-keygen -y -f`) in `/home/deploy/.ssh/authorized_keys` (`ssh_write_remote_file` with mode `600`, then `chown -R deploy:deploy /home/deploy/.ssh` and `chmod 700 /home/deploy/.ssh`);
+   - checks that `NEWD` connects and `ssh_exec { sudo: true }` works there, **before** the next step;
+   - turns off password login (for example `PasswordAuthentication no` and `PermitRootLogin no` in an `/etc/ssh/sshd_config.d/` file, `sshd -t`, then reload ssh).
+
+5. Remove the `NEW` alias. The `root` and `deploy` passwords stay in the store.
+
+The provider password stays in the Claude conversation history, so it must not be reused anywhere. It is redacted from this server's logs and responses.
 
 ## Local path policy
 

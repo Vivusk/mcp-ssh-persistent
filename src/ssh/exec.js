@@ -36,14 +36,17 @@ export class SSHExec {
    * Run a command. Queues FIFO when the per-session limit is reached; the
    * timeout starts when the command actually starts running.
    * @param {string} command
-   * @param {object} [opts] - { timeout = 30000, pty = false, sudo }
+   * @param {object} [opts] - { timeout = 30000, pty = false, sudo, input }
    *   sudo: { username, getPassword() } -> run via sudo; root user / pty rejected before
    *   the password is fetched. The command's stdin is EOF in sudo mode.
+   *   input: string written to the command's stdin, then EOF (internal use: secrets
+   *   such as chpasswd lines never go into the command text). Not with sudo/pty.
    * @returns {Promise<{stdout:string, stderr:string, exitCode:number|null, signal:string|null, timedOut:boolean}>}
    */
-  async exec(command, { timeout = 30000, pty = false, sudo = null } = {}) {
+  async exec(command, { timeout = 30000, pty = false, sudo = null, input = null } = {}) {
     // sshd refuses exec requests containing NUL with an opaque "Unable to exec".
     if (String(command).includes(String.fromCharCode(0))) throw new Error('command contains a NUL character');
+    if (input !== null && (sudo || pty)) throw new Error('input cannot be combined with sudo or pty');
     let gate = null;
     let remoteCommand = command;
     if (sudo) {
@@ -56,7 +59,7 @@ export class SSHExec {
     const release = await this.limiter.acquire();
     let result;
     try {
-      result = await this._run(remoteCommand, timeout, pty, release, gate);
+      result = await this._run(remoteCommand, timeout, pty, release, gate, input);
     } catch (err) {
       release();
       gate?.forget();
@@ -66,7 +69,7 @@ export class SSHExec {
   }
 
   /** Open the channel and collect output; `release` frees the limiter slot once the channel is gone. */
-  _run(command, timeout, pty, release, gate = null) {
+  _run(command, timeout, pty, release, gate = null, input = null) {
     const client = this._getClient();
     if (!client) return Promise.reject(new Error(`not connected to ${this.alias}`));
     const stdout = new CappedOutputCollector(this.maxOutputBytes);
@@ -122,6 +125,7 @@ export class SSHExec {
             return;
           }
           gate?.attach(ch, () => kill(ch));
+          if (input !== null) ch.end(input);
           ch.on('data', (d) => stdout.push(d));
           ch.stderr?.on('data', (d) => stderr.push(d));
           ch.on('exit', (code, sig) => {

@@ -127,7 +127,7 @@ export function resolveServer(alias) {
   if (!server.host || !server.username) {
     throw new Error(`server alias "${key}" must define host and username`);
   }
-  for (const flag of ['useProxy']) {
+  for (const flag of ['useProxy', 'passwordAuth']) {
     if (server[flag] !== undefined && typeof server[flag] !== 'boolean') {
       throw new Error(`server alias "${key}": ${flag} must be true or false`);
     }

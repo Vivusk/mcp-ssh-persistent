@@ -8,12 +8,14 @@ import { Client } from 'ssh2';
 import { verify as verifyHostKey, getKnownHostsPath } from '../config/known-hosts-fingerprint-store.js';
 import { log } from '../utils/logger.js';
 import { expandProxyCommand, openProxyCommand } from './proxy-command-socket.js';
-import { buildAuthOptions } from './connection-auth-options.js';
+import { getSudoPassword } from '../security/sudo-password-store.js';
+import { buildAuthOptions, resolveLoginPassword, answerPasswordPrompts } from './connection-auth-options.js';
 
 export class SSHConnection {
   /**
    * @param {object} server - Resolved server settings (alias, host, port, username, ...)
-   * @param {object} [deps] - { verifyHostKey, openProxyCommand } overrides for tests
+   * @param {object} [deps] - { verifyHostKey, openProxyCommand, getSudoPassword } overrides for tests;
+   *   `password`: one-time login password for a passwordAuth server (never stored)
    */
   constructor(server, deps = {}) {
     this.server = server;
@@ -23,6 +25,8 @@ export class SSHConnection {
     this._closeHandlers = [];
     this._verify = deps.verifyHostKey || verifyHostKey;
     this._openProxy = deps.openProxyCommand || openProxyCommand;
+    this._getStoredPassword = deps.getSudoPassword || getSudoPassword;
+    this._oneTimePassword = deps.password || null;
     this._proxy = null;
   }
 
@@ -72,7 +76,13 @@ export class SSHConnection {
       ? expandProxyCommand(server.proxyCommand, { host: server.host, port, username: server.username })
       : null;
 
-    return this._open(options, proxyLine, () => hostError);
+    if (!server.passwordAuth) return this._open(options, proxyLine, () => hostError);
+    const once = this._oneTimePassword;
+    this._oneTimePassword = null; // first connect only; reconnects use the stored password
+    return resolveLoginPassword(server, once, this._getStoredPassword).then((password) => {
+      options.password = password;
+      return this._open(options, proxyLine, () => hostError);
+    });
   }
 
   /** Start the ssh2 handshake; `getHostError` reads the verifier's failure. */
@@ -95,6 +105,7 @@ export class SSHConnection {
       this.client = client;
       this._closeFired = false;
       let settled = false;
+      if (options.password) answerPasswordPrompts(client, options.password);
       client.on('ready', () => {
         settled = true;
         this.connected = true;

@@ -6,6 +6,7 @@ import { createSessionPool } from '../src/ssh/session-pool.js';
 const SERVERS = {
   s: { alias: 'S', host: '192.0.2.10', username: 'root' },
   rr: { alias: 'RR', host: '192.0.2.11', username: 'deploy' },
+  new: { alias: 'NEW', host: '192.0.2.12', username: 'root', passwordAuth: true },
 };
 const resolveServer = (alias) => {
   const s = SERVERS[String(alias).toLowerCase()];
@@ -31,9 +32,9 @@ function fakeChannel(out, code, delay) {
 /** Fake connection factory recording connects; client.exec behaviour injectable. */
 function makeFactory(execImpl) {
   const created = [];
-  const factory = (server) => {
+  const factory = (server, opts = {}) => {
     const conn = {
-      server, connected: false, closeCbs: [], fingerprintInfo: { fingerprint: 'SHA256:fake' },
+      server, opts, connected: false, closeCbs: [], fingerprintInfo: { fingerprint: 'SHA256:fake' },
       client: { exec: (cmd, opts, cb) => execImpl(cmd, opts, cb), shell: () => {} },
       async connect() { await new Promise((r) => setTimeout(r, 20)); this.connected = true; },
       onClose(cb) { this.closeCbs.push(cb); },
@@ -152,4 +153,21 @@ test('status and disconnect', async () => {
   await assert.rejects(pool.getStreamSession('tail1'), /unknown stream_id/);
   assert.deepEqual(pool.disconnect(), ['RR']);
   assert.equal(pool.status().length, 0);
+});
+
+test('connectWithPassword: passwordAuth only; one-time password reaches the connection once; live session reused', async () => {
+  const { factory, created } = makeFactory(echoExec);
+  const pool = createSessionPool({ resolveServer, getLimits: () => limits, createConnection: factory });
+  await assert.rejects(pool.connectWithPassword('S', 'pw'), /alias S does not have passwordAuth: true/);
+  const first = await pool.connectWithPassword('new', 'pw');
+  assert.equal(first.reused, false);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].opts.password, 'pw');
+  const again = await pool.connectWithPassword('NEW', 'other');
+  assert.equal(again.reused, true);
+  assert.equal(again.session, first.session);
+  created[0].drop();
+  await pool.getSession('NEW'); // ordinary reconnect: no one-time password
+  assert.equal(created.length, 2);
+  assert.equal(created[1].opts.password, undefined);
 });
